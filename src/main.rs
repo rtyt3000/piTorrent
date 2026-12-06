@@ -461,7 +461,7 @@ pub enum Msg {
     SubmitSearch,
     SearchCategory(Option<String>),
     SearchStop,
-    SearchFinished(u64, String, Result<Vec<SearchResult>, String>),
+    SearchFinished(u64, String, Option<search::CacheKey>, Result<Vec<SearchResult>, String>),
     SearchSortBy(SearchSort),
     SearchSelect(usize),
     SearchAdd(usize),
@@ -1396,7 +1396,7 @@ impl App {
             Msg::SubmitSearch => return self.start_search(),
             Msg::SearchCategory(c) => self.sr.category = c,
             Msg::SearchStop => self.stop_search(),
-            Msg::SearchFinished(token, id, result) => self.search_finished(token, id, result),
+            Msg::SearchFinished(token, id, key, result) => self.search_finished(token, id, key, result),
             Msg::SearchSortBy(k) => self.sr.set_sort(k),
             Msg::SearchSelect(i) => self.sr.selected = Some(i),
             Msg::SearchAdd(i) => {

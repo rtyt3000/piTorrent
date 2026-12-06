@@ -29,7 +29,7 @@ pub enum SearchSort {
     Date,
 }
 
-type CacheKey = (String, String, Option<String>);
+pub type CacheKey = (String, String, Option<String>);
 
 pub struct SearchState {
     pub category: Option<String>,
@@ -146,22 +146,23 @@ impl App {
             if let Some((_, cached)) = self.sr.cache.get(&key) {
                 self.sr.sources.push((id.clone(), plugin.meta.name.clone(), SourceStatus::Running));
                 let cached = cached.clone();
-                tasks.push(Task::done(Msg::SearchFinished(token, id, Ok(cached))));
+                tasks.push(Task::done(Msg::SearchFinished(token, id, None, Ok(cached))));
                 continue;
             }
             self.sr.sources.push((id.clone(), plugin.meta.name.clone(), SourceStatus::Running));
             let settings = self.plugins.settings_of(&plugin);
-            tasks.push(run_search(plugin, settings, query.clone(), category.clone(), self.sr.cancel.clone(), token));
+            tasks.push(run_search(plugin, settings, query.clone(), category.clone(), key, self.sr.cancel.clone(), token));
         }
         Task::batch(tasks)
     }
 
-    pub fn search_finished(&mut self, token: u64, id: String, result: Result<Vec<SearchResult>, String>) {
+    /// `key` is set only for fresh runs: it names the query that actually ran, and cache hits
+    /// must not be re-inserted or they would never expire.
+    pub fn search_finished(&mut self, token: u64, id: String, key: Option<CacheKey>, result: Result<Vec<SearchResult>, String>) {
         if token != self.sr.token {
             return;
         }
-        if let Ok(found) = &result {
-            let key = (id.clone(), self.tracker_query.trim().to_lowercase(), self.sr.category.clone());
+        if let (Some(key), Ok(found)) = (key, &result) {
             self.sr.cache.insert(key, (Instant::now(), found.clone()));
         }
         self.sr.finish(&id, result);
@@ -182,6 +183,7 @@ fn run_search(
     settings: Values,
     query: String,
     category: Option<String>,
+    key: CacheKey,
     cancel: Arc<AtomicBool>,
     token: u64,
 ) -> Task<Msg> {
@@ -193,7 +195,7 @@ fn run_search(
                 .map_err(|e| e.to_string())
                 .and_then(|r| r.map_err(|e| e.0))
         },
-        move |r| Msg::SearchFinished(token, id.clone(), r),
+        move |r| Msg::SearchFinished(token, id.clone(), Some(key.clone()), r),
     )
 }
 
