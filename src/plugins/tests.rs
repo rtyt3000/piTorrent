@@ -178,6 +178,14 @@ fn redirects_to_other_hosts_are_blocked() {
 }
 
 #[test]
+fn plugins_declaring_overbroad_hosts_do_not_load() {
+    for host in ["com", "", "https://example.org", "example.org/x"] {
+        let src = format!(r#"definePlugin({{ id: "t", name: "T", hosts: [{host:?}], search: function () {{ return []; }} }});"#);
+        assert!(Plugin::from_source(&src, None, false).is_err(), "{host:?} must be rejected");
+    }
+}
+
+#[test]
 fn connection_headers_cannot_be_set_by_plugins() {
     let mock = Mock::new(vec![("/", ok(b"[]", "application/json"))]);
     for header in ["Host", "content-length", "Transfer-Encoding"] {

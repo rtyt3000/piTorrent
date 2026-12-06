@@ -210,6 +210,9 @@ fn validate(meta: &PluginMeta) -> Result<(), PluginError> {
     if meta.name.trim().is_empty() {
         return Err("the plugin has no name".into());
     }
+    for h in &meta.hosts {
+        super::http::check_host_pattern(h)?;
+    }
     let mut keys = std::collections::HashSet::new();
     for f in &meta.settings {
         if f.key.is_empty() || !keys.insert(&f.key) {

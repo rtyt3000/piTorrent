@@ -69,6 +69,26 @@ fn check_headers(headers: &BTreeMap<String, String>) -> Result<(), String> {
     Ok(())
 }
 
+/// A declared host must be a real domain, address or `localhost`: no scheme, path, wildcard or bare TLD
+/// (`"com"` would allow every .com site) and no empty or dotted-edge entries (`""` matches
+/// trailing-dot FQDNs). `$setting:` entries are resolved from user settings and not checked here.
+pub fn check_host_pattern(h: &str) -> Result<(), String> {
+    if h.starts_with("$setting:") {
+        return Ok(());
+    }
+    let bad = h.is_empty()
+        || h != h.trim()
+        || h.contains("://")
+        || h.contains(['/', '*', ' '])
+        || !(h.contains('.') || h == "localhost")
+        || h.starts_with('.')
+        || h.ends_with('.');
+    if bad {
+        return Err(format!("invalid host {h:?}: use a domain such as \"example.org\""));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Request {
@@ -300,6 +320,16 @@ mod unit {
         assert!(!p.allows(&Url::parse("https://badexample.org/").unwrap()));
         assert!(!p.allows(&Url::parse("https://example.org.evil.com/").unwrap()));
         assert!(!p.allows(&Url::parse("file:///etc/passwd").unwrap()));
+    }
+
+    #[test]
+    fn declared_hosts_must_be_real_domains() {
+        for ok in ["example.org", "127.0.0.1", "$setting:baseUrl"] {
+            assert!(check_host_pattern(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "com", "https://example.org", "example.org/x", ".org", "example.org.", "*", "*.example.org"] {
+            assert!(check_host_pattern(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
