@@ -34,7 +34,7 @@ The interface is built with [iced](https://iced.rs), the torrent engine is [libr
 - Tracker search through plugins (see [docs/plugins.md](docs/plugins.md), in Russian): Jackett / Prowlarr, Internet Archive, your own plugins.
 - Tray, closing to the tray (hold the close button to quit), autostart, completion notifications, a single running instance.
 - Registers as the handler of `.torrent` and `magnet:`.
-- Dark and light themes, custom JSON themes (importable from a `.zip`), window transparency and Mica / Acrylic on Windows 11, English and Russian interface.
+- Dark and light themes, custom JSON themes (importable from a `.zip`), window transparency and Mica / Acrylic on Windows 11, English, Russian and Italian interface.
 
 ## Building and running
 
