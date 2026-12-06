@@ -68,6 +68,8 @@ impl SearchState {
 
     pub fn sort_results(&mut self) {
         let (key, asc) = self.sort;
+        // Results arrive source by source; the row the user clicked must stay selected as they shuffle.
+        let selected = self.selected.and_then(|i| self.results.get(i)).map(|r| (r.plugin_id.clone(), r.title.clone(), r.magnet.clone(), r.torrent_url.clone(), r.page_url.clone()));
         self.results.sort_by(|a, b| {
             let ord = match key {
                 SearchSort::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
@@ -79,7 +81,11 @@ impl SearchState {
             };
             if asc { ord } else { ord.reverse() }
         });
-        self.selected = None;
+        self.selected = selected.and_then(|sel| {
+            self.results
+                .iter()
+                .position(|r| (&r.plugin_id, &r.title, &r.magnet, &r.torrent_url, &r.page_url) == (&sel.0, &sel.1, &sel.2, &sel.3, &sel.4))
+        });
     }
 
     pub fn set_sort(&mut self, key: SearchSort) {
