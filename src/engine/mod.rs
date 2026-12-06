@@ -353,7 +353,8 @@ impl Engine {
             let find = |id: usize| snap.torrents.iter().find(|t| t.id == id);
             q.queued
                 .retain(|&id| find(id).is_some_and(|t| matches!(t.state, State::Paused | State::Completed)));
-            q.forced.retain(|&id| find(id).is_some());
+            // A finished torrent leaves the manual override, or it would seed past max_seeds.
+            q.forced.retain(|&id| find(id).is_some_and(|t| !t.finished));
 
             let (mut to_pause, mut to_resume) = (Vec::new(), Vec::new());
             for (finished, max) in [(false, q.max_downloads), (true, q.max_seeds)] {
