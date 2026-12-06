@@ -466,7 +466,7 @@ pub enum Msg {
     SearchSelect(usize),
     SearchAdd(usize),
     SearchOpenPage(usize),
-    ResultResolved(Result<plugins::Resolved, String>),
+    ResultResolved(String, Result<plugins::Resolved, String>),
     TorrentFetched(Result<Vec<u8>, String>),
     PluginEnable(String),
     PluginConfigure(String),
@@ -1413,7 +1413,7 @@ impl App {
                     open_target(&url);
                 }
             }
-            Msg::ResultResolved(Ok(res)) => {
+            Msg::ResultResolved(plugin_id, Ok(res)) => {
                 self.adding = None;
                 if let Some(m) = res.magnet {
                     return self.update(Msg::OpenArg(m));
@@ -1426,11 +1426,11 @@ impl App {
                     };
                 }
                 if let Some(url) = res.torrent_url {
-                    return self.fetch_torrent_url(url, None);
+                    return self.fetch_torrent_url(url, plugin_id);
                 }
                 self.notice = Some(tr("search.no_link"));
             }
-            Msg::ResultResolved(Err(e)) => {
+            Msg::ResultResolved(_, Err(e)) => {
                 self.adding = None;
                 self.notice = Some(e);
             }
@@ -1704,13 +1704,16 @@ impl App {
             return self.update(Msg::OpenArg(m.clone()));
         }
         let Some(plugin) = self.plugins.get(&r.plugin_id) else {
+            self.adding = None;
+            self.notice = Some(tr("search.plugin_missing"));
             return Task::none();
         };
         if let Some(url) = r.torrent_url.clone() {
-            return self.fetch_torrent_url(url, Some(r.plugin_id));
+            return self.fetch_torrent_url(url, r.plugin_id);
         }
         if plugin.meta.has_resolve {
             let settings = self.plugins.settings_of(&plugin);
+            let plugin_id = r.plugin_id.clone();
             return Task::perform(
                 async move {
                     tokio::task::spawn_blocking(move || plugin.resolve(settings, &r, Arc::new(AtomicBool::new(false))))
@@ -1718,7 +1721,7 @@ impl App {
                         .map_err(|e| e.to_string())
                         .and_then(|res| res.map_err(|e| e.0))
                 },
-                Msg::ResultResolved,
+                move |res| Msg::ResultResolved(plugin_id.clone(), res),
             );
         }
         match r.page_url {
@@ -1728,9 +1731,10 @@ impl App {
         Task::none()
     }
 
-    fn fetch_torrent_url(&mut self, url: String, plugin_id: Option<String>) -> Task<Msg> {
-        let plugin = plugin_id.or_else(|| self.sr.results.first().map(|r| r.plugin_id.clone()));
-        let Some(plugin) = plugin.and_then(|id| self.plugins.get(&id)) else {
+    fn fetch_torrent_url(&mut self, url: String, plugin_id: String) -> Task<Msg> {
+        let Some(plugin) = self.plugins.get(&plugin_id) else {
+            self.adding = None;
+            self.notice = Some(tr("search.plugin_missing"));
             return Task::none();
         };
         let settings = self.plugins.settings_of(&plugin);
