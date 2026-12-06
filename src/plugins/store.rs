@@ -90,7 +90,7 @@ impl Store {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(json) = serde_json::to_string_pretty(&self.file) {
-            let _ = std::fs::write(path, json);
+            crate::settings::write_atomic(path, &json);
         }
     }
 

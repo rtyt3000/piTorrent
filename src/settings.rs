@@ -116,7 +116,17 @@ impl Settings {
     pub fn save(&self) {
         let _ = std::fs::create_dir_all(app_dir());
         if let Ok(s) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(file(), s);
+            write_atomic(&file(), &s);
         }
+    }
+}
+
+/// Writes next to the target and renames over it, so a crash mid-write cannot leave a truncated file.
+pub fn write_atomic(path: &std::path::Path, data: &str) {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    if std::fs::write(&tmp, data).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
