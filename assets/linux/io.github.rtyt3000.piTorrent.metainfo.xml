@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.rtyt3000.piTorrent</id>
+  <name>piTorrent</name>
+  <summary>BitTorrent client with tracker search plugins</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.rtyt3000">
+    <name>rtyt3000</name>
+  </developer>
+  <description>
+    <p>
+      piTorrent is a desktop BitTorrent client built with iced and librqbit.
+      It can search trackers through JavaScript plugins.
+    </p>
+    <ul>
+      <li>.torrent files and magnet links, with file selection before downloading</li>
+      <li>Download queue, priorities, categories and speed limits</li>
+      <li>Torrent creation</li>
+      <li>Tracker search through sandboxed plugins (Jackett / Prowlarr, Internet Archive and more)</li>
+      <li>Tray, autostart and completion notifications</li>
+      <li>Dark and light modes and custom JSON themes</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">piTorrent.desktop</launchable>
+  <provides>
+    <binary>piTorrent</binary>
+    <mediatype>application/x-bittorrent</mediatype>
+  </provides>
+  <categories>
+    <category>Network</category>
+    <category>FileTransfer</category>
+    <category>P2P</category>
+  </categories>
+  <url type="homepage">https://github.com/rtyt3000/piTorrent</url>
+  <url type="bugtracker">https://github.com/rtyt3000/piTorrent/issues</url>
+  <url type="vcs-browser">https://github.com/rtyt3000/piTorrent</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Torrent list with the details pane</caption>
+      <image>https://raw.githubusercontent.com/rtyt3000/piTorrent/main/assets/screenshot.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.4.0" date="2026-10-23"/>
+  </releases>
+</component>

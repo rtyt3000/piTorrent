@@ -59,11 +59,9 @@ pub fn register() -> Result<(), String> {
     let exe = exe.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
     let dir = data.join("applications");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let entry = format!(
-        "[Desktop Entry]\nType=Application\nName=piTorrent\nComment=BitTorrent client\n\
-         Exec=\"{exe}\" %U\nIcon=piTorrent\nStartupWMClass=piTorrent\nTerminal=false\n\
-         Categories=Network;FileTransfer;P2P;\nMimeType=application/x-bittorrent;x-scheme-handler/magnet;\n"
-    );
+    // The packaged entry runs `piTorrent` from PATH; this copy points at the running binary instead.
+    let entry = include_str!("../assets/linux/piTorrent.desktop")
+        .replace("Exec=piTorrent %U", &format!("Exec=\"{exe}\" %U"));
     std::fs::write(dir.join("piTorrent.desktop"), entry).map_err(|e| e.to_string())?;
 
     let _ = Command::new("update-desktop-database").arg(&dir).status();

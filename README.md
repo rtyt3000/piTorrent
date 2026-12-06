@@ -59,6 +59,17 @@ Good to know:
 - The associations button creates `~/.local/share/applications/piTorrent.desktop` with an icon and calls `xdg-mime` (the `xdg-utils` package is required).
 - The window is frameless; there are no rounded corners or shadow.
 
+For distribution packages, `assets/linux/` has a desktop entry and AppStream metadata. Install them next to the binary and icon:
+
+```sh
+install -Dm755 target/release/piTorrent "$pkgdir/usr/bin/piTorrent"
+install -Dm644 assets/linux/piTorrent.desktop "$pkgdir/usr/share/applications/piTorrent.desktop"
+install -Dm644 assets/linux/io.github.rtyt3000.piTorrent.metainfo.xml "$pkgdir/usr/share/metainfo/io.github.rtyt3000.piTorrent.metainfo.xml"
+install -Dm644 assets/app_icon_256.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/piTorrent.png"
+```
+
+The desktop file must keep the name `piTorrent.desktop`: it matches the window's application id, which lets the shell pair the window with its icon.
+
 ```sh
 cargo run --release
 cargo test
