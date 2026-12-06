@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const BUNDLED: &[(&str, &str)] = &[
     ("torznab.js", include_str!("../../assets/plugins/torznab.js")),
@@ -131,7 +131,7 @@ impl Plugin {
     pub fn fetch_torrent(&self, settings: Values, url: &str, cancel: Arc<AtomicBool>) -> Result<Vec<u8>, PluginError> {
         let env = self.env(settings, cancel.clone(), Duration::from_secs(30));
         let req = Request { url: url.to_string(), binary: true, ..Default::default() };
-        let resp = env.http.request(&env.policy, &cancel, req)?;
+        let resp = env.http.request(&env.policy, &cancel, Instant::now() + env.timeout, req)?;
         if !resp.ok {
             return Err(format!("the site answered {}", resp.status).into());
         }

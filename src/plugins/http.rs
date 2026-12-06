@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_TIMEOUT: Duration = Duration::from_secs(30);
@@ -117,7 +117,7 @@ impl PluginHttp {
         Ok(slot.clone().unwrap())
     }
 
-    pub fn request(&self, policy: &HostPolicy, cancel: &AtomicBool, req: Request) -> Result<Response, String> {
+    pub fn request(&self, policy: &HostPolicy, cancel: &AtomicBool, deadline: Instant, req: Request) -> Result<Response, String> {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
@@ -151,13 +151,21 @@ impl PluginHttp {
         let max_bytes = req.max_bytes.unwrap_or(DEFAULT_MAX_BYTES).min(64 << 20);
 
         for _ in 0..=MAX_REDIRECTS {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            // Every hop gets only what is left of the plugin's overall deadline.
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("the plugin took too long".into());
+            }
             if !policy.allows(&url) {
                 return Err(format!(
                     "the plugin is not allowed to connect to {}",
                     url.host_str().unwrap_or("this address")
                 ));
             }
-            let mut rb = client.request(method.clone(), url.clone()).timeout(timeout);
+            let mut rb = client.request(method.clone(), url.clone()).timeout(timeout.min(remaining));
             for (k, v) in &req.headers {
                 let name = HeaderName::from_bytes(k.as_bytes()).map_err(|_| format!("bad header name {k:?}"))?;
                 let value = HeaderValue::from_str(v).map_err(|_| format!("bad value for header {k}"))?;
