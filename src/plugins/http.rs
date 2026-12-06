@@ -58,6 +58,17 @@ impl HostPolicy {
     }
 }
 
+/// These describe the connection itself; letting a plugin set them would allow request smuggling
+/// or spoofing the target of a host it is allowed to reach.
+fn check_headers(headers: &BTreeMap<String, String>) -> Result<(), String> {
+    for k in headers.keys() {
+        if ["host", "content-length", "transfer-encoding"].iter().any(|h| k.eq_ignore_ascii_case(h)) {
+            return Err(format!("the plugin may not set the {k} header"));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Request {
@@ -148,8 +159,11 @@ impl PluginHttp {
             .map(Duration::from_millis)
             .unwrap_or(DEFAULT_TIMEOUT)
             .min(MAX_TIMEOUT);
+        check_headers(&req.headers)?;
         let max_bytes = req.max_bytes.unwrap_or(DEFAULT_MAX_BYTES).min(64 << 20);
 
+        // Credentials set by the plugin are meant for the host it asked for, not for wherever a redirect leads.
+        let mut cross_host = false;
         for _ in 0..=MAX_REDIRECTS {
             if cancel.load(Ordering::Relaxed) {
                 return Err("cancelled".into());
@@ -167,6 +181,9 @@ impl PluginHttp {
             }
             let mut rb = client.request(method.clone(), url.clone()).timeout(timeout.min(remaining));
             for (k, v) in &req.headers {
+                if cross_host && (k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("cookie")) {
+                    continue;
+                }
                 let name = HeaderName::from_bytes(k.as_bytes()).map_err(|_| format!("bad header name {k:?}"))?;
                 let value = HeaderValue::from_str(v).map_err(|_| format!("bad value for header {k}"))?;
                 rb = rb.header(name, value);
@@ -184,7 +201,9 @@ impl PluginHttp {
 
             if status.is_redirection() {
                 if let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) {
-                    url = url.join(loc).map_err(|e| format!("bad redirect: {e}"))?;
+                    let next = url.join(loc).map_err(|e| format!("bad redirect: {e}"))?;
+                    cross_host |= next.host_str() != url.host_str();
+                    url = next;
                     if matches!(status.as_u16(), 301 | 302 | 303) {
                         method = Method::GET;
                         body = None;

@@ -178,8 +178,40 @@ fn redirects_to_other_hosts_are_blocked() {
 }
 
 #[test]
+fn connection_headers_cannot_be_set_by_plugins() {
+    let mock = Mock::new(vec![("/", ok(b"[]", "application/json"))]);
+    for header in ["Host", "content-length", "Transfer-Encoding"] {
+        let src = r#"definePlugin({ id: "t", name: "T", hosts: ["127.0.0.1"],
+            search: function (ctx) { ctx.http.get("BASE/", { headers: { "HDR": "1" } }); return []; } });"#
+            .replace("BASE", &mock.url())
+            .replace("HDR", header);
+        let err = plugin(&src).search(Values::new(), "x", None, cancel()).unwrap_err();
+        assert!(err.0.contains("may not set"), "{header}: {err}");
+    }
+    assert!(mock.requests().is_empty());
+}
+
+#[test]
+fn credentials_are_not_forwarded_to_another_host_after_a_redirect() {
+    let target = Mock::new(vec![("/", ok(b"[]", "application/json"))]);
+    let redirect = response("302 Found", &[&format!("Location: http://localhost:{}/", target.addr.port())], b"");
+    let origin = Mock::new(vec![("/", redirect)]);
+    let src = r#"definePlugin({ id: "t", name: "T", hosts: ["127.0.0.1", "localhost"],
+        search: function (ctx) {
+          ctx.http.get("BASE/", { headers: { "Authorization": "Bearer s3cret", "Cookie": "a=b", "X-Keep": "1" } });
+          return [];
+        } });"#
+        .replace("BASE", &origin.url());
+    plugin(&src).search(Values::new(), "x", None, cancel()).unwrap();
+    assert!(origin.requests()[0].to_lowercase().contains("authorization: bearer s3cret"));
+    let forwarded = target.requests()[0].to_lowercase();
+    assert!(!forwarded.contains("authorization") && !forwarded.contains("cookie: a=b"), "{forwarded}");
+    assert!(forwarded.contains("x-keep: 1"));
+}
+
+#[test]
 fn only_http_and_https_are_allowed() {
-    let src = r#"definePlugin({ id: "t", name: "T", hosts: ["*"],
+    let src = r#"definePlugin({ id: "t", name: "T", hosts: ["127.0.0.1"],
         search: function (ctx) { ctx.http.get("file:///c:/windows/win.ini"); return []; } });"#;
     assert!(plugin(src).search(Values::new(), "x", None, cancel()).is_err());
     let policy = HostPolicy::new(&["127.0.0.1".to_string()], &Values::new());
