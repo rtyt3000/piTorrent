@@ -1,5 +1,6 @@
 {
   "state.checking": "Проверка",
+  "state.fetching": "Получение метаданных",
   "state.downloading": "Загружается",
   "state.seeding": "Раздаётся",
   "state.completed": "Завершён",
@@ -8,6 +9,7 @@
   "state.error_with": "Ошибка · {}",
   "err.missing_files": "Не найдены файлы: {}",
   "err.unknown": "неизвестная ошибка",
+  "err.magnet_timeout": "Метаданные не получены за 5 минут. Возможно, magnet-ссылка мертва.",
   "filter.all": "Все",
   "filter.downloading": "Загружаются",
   "filter.seeding": "Раздаются",

@@ -9,8 +9,9 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The piece map has one cell per piece up to this many (two rows); bigger torrents group pieces.
 pub const PIECE_CELLS: usize = 128;
@@ -20,6 +21,8 @@ pub const SKIPPED: f32 = -1.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
     Checking,
+    /// A magnet link whose metadata is still being looked up; only `Engine` produces it.
+    Fetching,
     Downloading,
     Seeding,
     Completed,
@@ -147,6 +150,24 @@ pub struct Engine {
     pending_moves: Mutex<HashMap<String, PathBuf>>,
     /// Smoothed download speed per torrent, for an ETA that doesn't jump with every spike.
     speeds: Mutex<HashMap<usize, (f64, Instant)>>,
+    /// Magnets whose metadata is being fetched (or failed to be). Kept in memory only.
+    magnets: Mutex<Vec<PendingMagnet>>,
+    /// Counts down from `usize::MAX` so placeholder ids never collide with the backend's.
+    magnet_seq: AtomicUsize,
+    magnet_timeout: Duration,
+}
+
+/// How long a magnet may wait for its metadata before it is reported as failed.
+const MAGNET_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+struct PendingMagnet {
+    id: usize,
+    info_hash: String,
+    name: String,
+    folder: String,
+    /// `None` while resolving, the reason once it has failed.
+    error: Option<String>,
+    task: tokio::task::AbortHandle,
 }
 
 /// How long (seconds) a speed sample keeps weighing on the average.
@@ -268,6 +289,9 @@ impl Engine {
             default_dir: PathBuf::from(&s.download_dir),
             pending_moves: Mutex::new(HashMap::new()),
             speeds: Mutex::new(HashMap::new()),
+            magnets: Mutex::new(Vec::new()),
+            magnet_seq: AtomicUsize::new(0),
+            magnet_timeout: MAGNET_TIMEOUT,
             queue: Mutex::new(Queue {
                 max_downloads: s.max_downloads as usize,
                 max_seeds: s.max_seeds as usize,
@@ -290,10 +314,17 @@ impl Engine {
     }
 
     pub async fn snapshot(self: &Arc<Self>, selected: Option<usize>, want_peers: bool) -> Snapshot {
+        // Read before the backend: a magnet that resolves in between then shows up twice
+        // (dropped below) rather than not at all.
+        let placeholders = self.magnet_rows();
+        let selected = selected.filter(|&id| !self.is_magnet(id));
         let mut snap = self.backend.snapshot(selected, want_peers);
         self.start_pending_moves(&snap);
         self.rebalance(&mut snap).await;
         self.smooth_eta(&mut snap);
+        // After the queue logic: placeholders are not the backend's and must never be paused or resumed.
+        let known: HashSet<String> = snap.torrents.iter().map(|t| t.info_hash.to_lowercase()).collect();
+        snap.torrents.extend(placeholders.into_iter().filter(|t| !known.contains(&t.info_hash)));
         snap
     }
 
@@ -339,7 +370,42 @@ impl Engine {
         }
     }
 
+    fn is_magnet(&self, id: usize) -> bool {
+        self.magnets.lock().unwrap().iter().any(|m| m.id == id)
+    }
+
+    fn magnet_rows(&self) -> Vec<TorrentInfo> {
+        let magnets = self.magnets.lock().unwrap();
+        magnets
+            .iter()
+            .map(|m| TorrentInfo {
+                id: m.id,
+                priority: usize::MAX,
+                info_hash: m.info_hash.clone(),
+                name: match m.error {
+                    Some(_) => m.name.clone(),
+                    None => crate::i18n::trf("torrent.fetching", std::slice::from_ref(&m.name)),
+                },
+                folder: m.folder.clone(),
+                total: 0,
+                progress: 0,
+                uploaded: 0,
+                state: if m.error.is_some() { State::Error } else { State::Fetching },
+                finished: false,
+                error: m.error.clone(),
+                down_bps: 0,
+                up_bps: 0,
+                eta: None,
+                peers: 0,
+                pieces: 0,
+            })
+            .collect()
+    }
+
     pub async fn move_torrent(&self, id: usize, base: PathBuf) -> Result<(), String> {
+        if self.is_magnet(id) {
+            return Ok(());
+        }
         self.backend.move_torrent(id, base).await
     }
 
@@ -425,6 +491,9 @@ impl Engine {
     }
 
     pub async fn pause(&self, id: usize) -> Result<(), String> {
+        if self.is_magnet(id) {
+            return Ok(());
+        }
         {
             let mut q = self.queue.lock().unwrap();
             q.queued.remove(&id);
@@ -435,6 +504,9 @@ impl Engine {
 
     /// A manual resume ignores the queue limits for this torrent.
     pub async fn resume(&self, id: usize) -> Result<(), String> {
+        if self.is_magnet(id) {
+            return Ok(());
+        }
         {
             let mut q = self.queue.lock().unwrap();
             q.queued.remove(&id);
@@ -444,6 +516,9 @@ impl Engine {
     }
 
     pub async fn recheck(&self, id: usize, resume_after: bool) -> Result<(), String> {
+        if self.is_magnet(id) {
+            return Ok(());
+        }
         {
             let mut q = self.queue.lock().unwrap();
             q.queued.remove(&id);
@@ -452,6 +527,15 @@ impl Engine {
     }
 
     pub async fn remove(&self, id: usize, delete_files: bool) -> Result<(), String> {
+        let dropped = {
+            let mut magnets = self.magnets.lock().unwrap();
+            magnets.iter().position(|m| m.id == id).map(|i| magnets.remove(i))
+        };
+        if let Some(m) = dropped {
+            m.task.abort();
+            self.pending_moves.lock().unwrap().remove(&m.info_hash);
+            return Ok(());
+        }
         {
             let mut q = self.queue.lock().unwrap();
             q.queued.remove(&id);
@@ -461,6 +545,9 @@ impl Engine {
     }
 
     pub async fn set_only_files(&self, id: usize, files: Vec<usize>) -> Result<(), String> {
+        if self.is_magnet(id) {
+            return Ok(());
+        }
         self.backend.set_only_files(id, files).await
     }
 
@@ -476,12 +563,52 @@ impl Engine {
         self.backend.add_bytes(bytes, o).await
     }
 
-    pub async fn add_magnet(&self, link: String, o: AddOpts) -> Result<String, String> {
+    /// Returns right away: `librqbit` only adds a magnet once its metadata is resolved, which can
+    /// take forever, so the add runs in a task and the list shows a placeholder meanwhile.
+    pub async fn add_magnet(self: &Arc<Self>, link: String, o: AddOpts) -> Result<String, String> {
         let base = PathBuf::from(&o.folder);
-        let hash = self.backend.add_magnet(link, o).await?;
-        if base != self.default_dir {
-            self.pending_moves.lock().unwrap().insert(hash.clone(), base);
+        let Some((hash, dn)) = parse_magnet(&link) else {
+            // Not something we can track (e.g. a plain URL): let the backend deal with it.
+            let hash = self.backend.add_magnet(link, o).await?;
+            if base != self.default_dir {
+                self.pending_moves.lock().unwrap().insert(hash.clone(), base);
+            }
+            return Ok(hash);
+        };
+        let mut magnets = self.magnets.lock().unwrap();
+        if magnets.iter().any(|m| m.info_hash == hash && m.error.is_none()) {
+            return Ok(hash);
         }
+        // A retry replaces the failed row.
+        magnets.retain(|m| m.info_hash != hash);
+        let id = usize::MAX - self.magnet_seq.fetch_add(1, Ordering::Relaxed);
+        let engine = self.clone();
+        let (name, folder) = (dn.unwrap_or_else(|| hash.clone()), o.folder.clone());
+        let task = tokio::spawn({
+            let hash = hash.clone();
+            async move {
+                let res = match tokio::time::timeout(engine.magnet_timeout, engine.backend.add_magnet(link, o)).await {
+                    Ok(r) => r,
+                    Err(_) => Err(crate::i18n::tr("err.magnet_timeout")),
+                };
+                let mut magnets = engine.magnets.lock().unwrap();
+                match res {
+                    Ok(_) => {
+                        if base != engine.default_dir {
+                            engine.pending_moves.lock().unwrap().insert(hash, base);
+                        }
+                        magnets.retain(|m| m.id != id);
+                    }
+                    Err(e) => {
+                        if let Some(m) = magnets.iter_mut().find(|m| m.id == id) {
+                            m.error = Some(e);
+                        }
+                    }
+                }
+            }
+        })
+        .abort_handle();
+        magnets.push(PendingMagnet { id, info_hash: hash.clone(), name, folder, error: None, task });
         Ok(hash)
     }
 
@@ -497,6 +624,68 @@ impl Engine {
     pub async fn shutdown(&self) {
         self.backend.shutdown().await;
     }
+}
+
+/// Extracts the lowercase hex info hash and the display name (`dn`) from a magnet link.
+fn parse_magnet(link: &str) -> Option<(String, Option<String>)> {
+    let query = link.trim().strip_prefix("magnet:?")?;
+    let (mut hash, mut name) = (None, None);
+    for (k, v) in query.split('&').filter_map(|kv| kv.split_once('=')) {
+        match k {
+            "xt" => {
+                if let Some(h) = v.strip_prefix("urn:btih:") {
+                    hash = btih_hex(h);
+                }
+            }
+            "dn" => name = Some(percent_decode(v)).filter(|n| !n.is_empty()),
+            _ => {}
+        }
+    }
+    Some((hash?, name))
+}
+
+/// Accepts the 40-digit hex and the 32-character base32 spellings of an info hash.
+fn btih_hex(h: &str) -> Option<String> {
+    if h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(h.to_ascii_lowercase());
+    }
+    if h.len() != 32 {
+        return None;
+    }
+    let (mut bits, mut have, mut out) = (0u32, 0, String::with_capacity(40));
+    for b in h.bytes() {
+        let v = match b.to_ascii_uppercase() {
+            c @ b'A'..=b'Z' => c - b'A',
+            c @ b'2'..=b'7' => c - b'2' + 26,
+            _ => return None,
+        };
+        bits = (bits << 5) | v as u32;
+        have += 5;
+        if have >= 8 {
+            have -= 8;
+            out.push_str(&format!("{:02x}", (bits >> have) & 0xff));
+        }
+    }
+    Some(out)
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let hex = |c: u8| (c as char).to_digit(16);
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < b.len() && hex(b[i + 1]).is_some() && hex(b[i + 2]).is_some() => {
+                out.push((hex(b[i + 1]).unwrap() * 16 + hex(b[i + 2]).unwrap()) as u8);
+                i += 2;
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 pub fn dir_size(p: &Path) -> u64 {
@@ -515,6 +704,10 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         torrents: Mutex<Vec<TorrentInfo>>,
+        /// While set, `add_magnet` waits for `release` instead of finishing at once.
+        hold_magnets: std::sync::atomic::AtomicBool,
+        release: tokio::sync::Notify,
+        magnet_adds: AtomicUsize,
     }
 
     impl Fake {
@@ -549,7 +742,16 @@ mod tests {
         async fn preview(&self, _: Vec<u8>) -> Result<Preview, String> { unimplemented!() }
         async fn preview_magnet(&self, _: String) -> Result<MagnetPreview, String> { unimplemented!() }
         async fn add_bytes(&self, _: Vec<u8>, _: AddOpts) -> Result<String, String> { Ok(String::new()) }
-        async fn add_magnet(&self, _: String, _: AddOpts) -> Result<String, String> { Ok(String::new()) }
+        async fn add_magnet(&self, _: String, _: AddOpts) -> Result<String, String> {
+            self.magnet_adds.fetch_add(1, Ordering::SeqCst);
+            if self.hold_magnets.load(Ordering::SeqCst) {
+                self.release.notified().await;
+            }
+            let mut t = torrent(1, State::Downloading, false);
+            t.info_hash = HASH.into();
+            self.torrents.lock().unwrap().push(t);
+            Ok(HASH.into())
+        }
         async fn move_torrent(&self, _: usize, _: PathBuf) -> Result<(), String> { Ok(()) }
         async fn create(&self, _: PathBuf, _: Vec<String>, _: Option<u32>) -> Result<(Vec<u8>, PathBuf), String> {
             unimplemented!()
@@ -564,12 +766,22 @@ mod tests {
         }
     }
 
+    const HASH: &str = "0000000000000000000000000000000000000001";
+    const MAGNET: &str = "magnet:?xt=urn:btih:0000000000000000000000000000000000000001&dn=dead+test%21";
+
+    fn opts() -> AddOpts {
+        AddOpts { folder: String::new(), start: true, only_files: None, trackers: Vec::new() }
+    }
+
     fn engine(fake: &Arc<Fake>, downloads: usize, seeds: usize) -> Arc<Engine> {
         Arc::new(Engine {
             backend: Box::new(fake.clone()),
             default_dir: PathBuf::new(),
             pending_moves: Mutex::new(HashMap::new()),
             speeds: Mutex::new(HashMap::new()),
+            magnets: Mutex::new(Vec::new()),
+            magnet_seq: AtomicUsize::new(0),
+            magnet_timeout: Duration::from_millis(100),
             queue: Mutex::new(Queue {
                 max_downloads: downloads,
                 max_seeds: seeds,
@@ -670,6 +882,88 @@ mod tests {
         let s = e.snapshot(None, false).await;
         assert_eq!(states(&s), [State::Downloading, State::Queued, State::Queued, State::Downloading]);
         assert_eq!(s.torrents[3].priority, 0);
+    }
+
+    #[test]
+    fn parses_magnet_hashes_and_names() {
+        assert_eq!(parse_magnet(MAGNET), Some((HASH.into(), Some("dead test!".into()))));
+        // The same hash spelled in base32.
+        let b32 = "magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB";
+        assert_eq!(parse_magnet(b32), Some((HASH.into(), None)));
+        assert_eq!(parse_magnet("https://example.com/a.torrent"), None);
+        assert_eq!(parse_magnet("magnet:?dn=x"), None);
+    }
+
+    #[tokio::test]
+    async fn unresolved_magnet_shows_a_placeholder_until_the_backend_adds_it() {
+        let fake = Arc::new(Fake::default());
+        fake.hold_magnets.store(true, Ordering::SeqCst);
+        let e = engine(&fake, 0, 0);
+
+        assert_eq!(e.add_magnet(MAGNET.into(), opts()).await.unwrap(), HASH);
+        let s = e.snapshot(None, false).await;
+        assert_eq!(s.torrents.len(), 1);
+        let t = &s.torrents[0];
+        assert_eq!((t.state, t.info_hash.as_str()), (State::Fetching, HASH));
+        assert!(t.id > usize::MAX / 2 && t.name.contains("dead test!"));
+
+        // Actions on the placeholder never reach the backend (the Fake would panic on its id).
+        e.pause(t.id).await.unwrap();
+        e.resume(t.id).await.unwrap();
+        e.recheck(t.id, true).await.unwrap();
+        e.move_torrent(t.id, PathBuf::new()).await.unwrap();
+        e.move_priority(&[t.id], PriorityMove::Top);
+
+        fake.release.notify_one();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let s = e.snapshot(None, false).await;
+        assert_eq!(s.torrents.len(), 1);
+        assert_eq!(s.torrents[0].state, State::Downloading);
+    }
+
+    #[tokio::test]
+    async fn magnet_without_metadata_turns_into_a_deletable_error() {
+        let fake = Arc::new(Fake::default());
+        fake.hold_magnets.store(true, Ordering::SeqCst);
+        let e = engine(&fake, 0, 0);
+        e.add_magnet(MAGNET.into(), opts()).await.unwrap();
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let s = e.snapshot(None, false).await;
+        assert_eq!(s.torrents.len(), 1);
+        assert_eq!(s.torrents[0].state, State::Error);
+        assert!(s.torrents[0].error.is_some());
+
+        e.remove(s.torrents[0].id, false).await.unwrap();
+        assert!(e.snapshot(None, false).await.torrents.is_empty());
+    }
+
+    #[tokio::test]
+    async fn removing_a_placeholder_aborts_the_add() {
+        let fake = Arc::new(Fake::default());
+        fake.hold_magnets.store(true, Ordering::SeqCst);
+        let e = engine(&fake, 0, 0);
+        e.add_magnet(MAGNET.into(), opts()).await.unwrap();
+        let id = e.snapshot(None, false).await.torrents[0].id;
+
+        e.remove(id, true).await.unwrap();
+        assert!(e.snapshot(None, false).await.torrents.is_empty());
+        // Even if the metadata would have arrived, nothing gets added.
+        fake.release.notify_one();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(fake.torrents.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn adding_a_pending_magnet_again_starts_no_second_resolve() {
+        let fake = Arc::new(Fake::default());
+        fake.hold_magnets.store(true, Ordering::SeqCst);
+        let e = engine(&fake, 0, 0);
+        e.add_magnet(MAGNET.into(), opts()).await.unwrap();
+        e.add_magnet(MAGNET.into(), opts()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(fake.magnet_adds.load(Ordering::SeqCst), 1);
+        assert_eq!(e.snapshot(None, false).await.torrents.len(), 1);
     }
 
     #[test]
