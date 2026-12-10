@@ -56,7 +56,8 @@ pub fn register() -> Result<(), String> {
     std::fs::write(icons.join("piTorrent.png"), include_bytes!("../assets/app_icon_256.png")).map_err(|e| e.to_string())?;
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let exe = exe.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    // Inside the quoted Exec value; a bare `%` would be read as a field code.
+    let exe = exe.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%");
     let dir = data.join("applications");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // The packaged entry runs `piTorrent` from PATH; this copy points at the running binary instead.
@@ -83,4 +84,14 @@ pub fn open_arg() -> Option<String> {
         let a = a.to_lowercase();
         a.starts_with("magnet:") || a.ends_with(".torrent")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// `register` rewrites this exact line to point at the running binary.
+    #[test]
+    fn packaged_desktop_entry_has_the_exec_line_that_register_rewrites() {
+        let entry = include_str!("../assets/linux/piTorrent.desktop");
+        assert_eq!(entry.lines().filter(|l| *l == "Exec=piTorrent %U").count(), 1);
+    }
 }

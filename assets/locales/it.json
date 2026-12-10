@@ -1,5 +1,6 @@
 {
   "state.checking": "Verifica",
+  "state.fetching": "Recupero dei metadati",
   "state.downloading": "In download",
   "state.seeding": "In seeding",
   "state.completed": "Completato",
@@ -8,6 +9,7 @@
   "state.error_with": "Errore · {}",
   "err.missing_files": "File mancanti: {}",
   "err.unknown": "errore sconosciuto",
+  "err.magnet_timeout": "Nessun metadato ricevuto dopo 5 minuti. Il link magnet potrebbe non essere più attivo.",
   "filter.all": "Tutti",
   "filter.downloading": "In download",
   "filter.seeding": "In seeding",
@@ -246,6 +248,7 @@
   "search.fetch_failed": "Impossibile ottenere il torrent: {}",
   "search.adding": "Aggiunta…",
   "search.no_link": "Questo risultato non ha un link per aggiungerlo",
+  "search.plugin_missing": "Il plugin per questo risultato non è più disponibile",
   "cat.movies": "Film",
   "cat.tv": "TV",
   "cat.music": "Musica",
