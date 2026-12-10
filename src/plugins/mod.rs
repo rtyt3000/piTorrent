@@ -24,6 +24,7 @@ impl L10n {
         self.get_in(match crate::i18n::current() {
             crate::i18n::Lang::Ru => "ru",
             crate::i18n::Lang::En => "en",
+            crate::i18n::Lang::It => "it",
         })
     }
 

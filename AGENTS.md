@@ -21,7 +21,7 @@ PITORRENT_PROFILE=dev cargo run   # отдельные данные, можно 
 - `src/motion.rs` — анимации (`Motion`); новую анимацию добавлять сюда и учитывать в `animating()`, иначе кадры не запросятся.
 - `src/settings.rs`, `src/categories.rs` — персистентные данные в JSON.
 - Платформа: `assoc.rs`, `autostart.rs`, `single_instance.rs`, `tray.rs`, `notify.rs`, `platform.rs`, `app_icon.rs`.
-- `src/i18n.rs` + `assets/locales/{en,ru}.json` — строки интерфейса.
+- `src/i18n.rs` + `assets/locales/{en,ru,it}.json` — строки интерфейса.
 - `assets/plugins/` — встроенные плагины и `prelude.js` (вшиваются через `include_str!`).
 
 ## Правила

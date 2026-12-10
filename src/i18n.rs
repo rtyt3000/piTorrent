@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub enum Lang {
     Ru,
     En,
+    It,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
@@ -14,17 +15,20 @@ pub enum Language {
     Auto,
     Ru,
     En,
+    It,
 }
 
 impl Language {
-    pub const ALL: [Language; 3] = [Language::Auto, Language::Ru, Language::En];
+    pub const ALL: [Language; 4] = [Language::Auto, Language::Ru, Language::En, Language::It];
 
     pub fn resolve(self) -> Lang {
         match self {
             Language::Ru => Lang::Ru,
             Language::En => Lang::En,
+            Language::It => Lang::It,
             Language::Auto => match sys_locale::get_locale() {
                 Some(l) if l.to_lowercase().starts_with("ru") => Lang::Ru,
+                Some(l) if l.to_lowercase().starts_with("it") => Lang::It,
                 _ => Lang::En,
             },
         }
@@ -37,6 +41,7 @@ impl std::fmt::Display for Language {
             Language::Auto => f.write_str(&tr("settings.language.auto")),
             Language::Ru => f.write_str("Русский"),
             Language::En => f.write_str("English"),
+            Language::It => f.write_str("Italiano"),
         }
     }
 }
@@ -48,9 +53,11 @@ static CURRENT: AtomicU8 = AtomicU8::new(1);
 fn table(lang: Lang) -> &'static Table {
     static RU: OnceLock<Table> = OnceLock::new();
     static EN: OnceLock<Table> = OnceLock::new();
+    static IT: OnceLock<Table> = OnceLock::new();
     let (cell, src) = match lang {
         Lang::Ru => (&RU, include_str!("../assets/locales/ru.json")),
         Lang::En => (&EN, include_str!("../assets/locales/en.json")),
+        Lang::It => (&IT, include_str!("../assets/locales/it.json")),
     };
     cell.get_or_init(|| serde_json::from_str(src).expect("invalid locale file"))
 }
@@ -60,7 +67,11 @@ pub fn set(lang: Lang) {
 }
 
 pub fn current() -> Lang {
-    if CURRENT.load(Ordering::Relaxed) == 0 { Lang::Ru } else { Lang::En }
+    match CURRENT.load(Ordering::Relaxed) {
+        0 => Lang::Ru,
+        2 => Lang::It,
+        _ => Lang::En,
+    }
 }
 
 pub fn tr(key: &str) -> String {
@@ -95,7 +106,7 @@ pub fn plural(n: usize, noun: &str) -> String {
             (_, 2..=4) => "few",
             _ => "many",
         },
-        Lang::En => if n == 1 { "one" } else { "many" },
+        Lang::En | Lang::It => if n == 1 { "one" } else { "many" },
     };
     format!("{n} {}", tr(&format!("plural.{noun}.{form}")))
 }
