@@ -188,7 +188,7 @@ fn plugins_declaring_overbroad_hosts_do_not_load() {
 #[test]
 fn connection_headers_cannot_be_set_by_plugins() {
     let mock = Mock::new(vec![("/", ok(b"[]", "application/json"))]);
-    for header in ["Host", "content-length", "Transfer-Encoding"] {
+    for header in ["Host", "content-length", "Transfer-Encoding", "Connection", "Upgrade", "TE", "Expect", "Proxy-Authorization"] {
         let src = r#"definePlugin({ id: "t", name: "T", hosts: ["127.0.0.1"],
             search: function (ctx) { ctx.http.get("BASE/", { headers: { "HDR": "1" } }); return []; } });"#
             .replace("BASE", &mock.url())
@@ -215,6 +215,36 @@ fn credentials_are_not_forwarded_to_another_host_after_a_redirect() {
     let forwarded = target.requests()[0].to_lowercase();
     assert!(!forwarded.contains("authorization") && !forwarded.contains("cookie: a=b"), "{forwarded}");
     assert!(forwarded.contains("x-keep: 1"));
+}
+
+#[test]
+fn credentials_are_not_forwarded_to_another_port_of_the_same_host() {
+    let target = Mock::new(vec![("/", ok(b"[]", "application/json"))]);
+    let redirect = response("302 Found", &[&format!("Location: http://127.0.0.1:{}/", target.addr.port())], b"");
+    let origin = Mock::new(vec![("/", redirect)]);
+    let src = r#"definePlugin({ id: "t", name: "T", hosts: ["127.0.0.1"],
+        search: function (ctx) {
+          ctx.http.get("BASE/", { headers: { "X-Api-Key": "k3y", "X-Auth-Token": "t0k", "X-Keep": "1" } });
+          return [];
+        } });"#
+        .replace("BASE", &origin.url());
+    plugin(&src).search(Values::new(), "x", None, cancel()).unwrap();
+    assert!(origin.requests()[0].to_lowercase().contains("x-api-key: k3y"));
+    let forwarded = target.requests()[0].to_lowercase();
+    assert!(!forwarded.contains("x-api-key") && !forwarded.contains("x-auth-token"), "{forwarded}");
+    assert!(forwarded.contains("x-keep: 1"));
+}
+
+#[test]
+fn a_request_body_is_not_replayed_at_another_origin() {
+    let target = Mock::new(vec![("/", ok(b"[]", "application/json"))]);
+    let redirect = response("307 Temporary Redirect", &[&format!("Location: http://127.0.0.1:{}/", target.addr.port())], b"");
+    let origin = Mock::new(vec![("/", redirect)]);
+    let src = r#"definePlugin({ id: "t", name: "T", hosts: ["127.0.0.1"],
+        search: function (ctx) { ctx.http.post("BASE/", { form: { user: "me", password: "s3cret" } }); return []; } });"#
+        .replace("BASE", &origin.url());
+    assert!(plugin(&src).search(Values::new(), "x", None, cancel()).is_err());
+    assert!(target.requests().is_empty());
 }
 
 #[test]

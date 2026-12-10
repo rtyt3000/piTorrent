@@ -28,7 +28,8 @@ pub struct HostPolicy {
 }
 
 impl HostPolicy {
-    /// `hosts` come from the plugin; `$setting:key` entries use the host of a URL setting.
+    /// `hosts` come from the plugin; `$setting:key` entries use the host of a URL setting, which
+    /// must pass the same check (a setting of `http://com/` must not open every .com site).
     pub fn new(hosts: &[String], settings: &Values) -> Self {
         let mut patterns = Vec::new();
         for h in hosts {
@@ -36,7 +37,8 @@ impl HostPolicy {
                 let host = settings
                     .get(key)
                     .and_then(|v| Url::parse(v.trim()).ok())
-                    .and_then(|u| u.host_str().map(str::to_lowercase));
+                    .and_then(|u| u.host_str().map(str::to_lowercase))
+                    .filter(|h| check_host_pattern(h).is_ok());
                 patterns.extend(host);
             } else {
                 patterns.push(h.trim().to_lowercase());
@@ -58,35 +60,63 @@ impl HostPolicy {
     }
 }
 
-/// These describe the connection itself; letting a plugin set them would allow request smuggling
-/// or spoofing the target of a host it is allowed to reach.
+/// These describe the connection itself or the proxy hop; letting a plugin set them would allow
+/// request smuggling or spoofing the target of a host it is allowed to reach.
+const FORBIDDEN_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "upgrade",
+    "expect",
+];
+
 fn check_headers(headers: &BTreeMap<String, String>) -> Result<(), String> {
     for k in headers.keys() {
-        if ["host", "content-length", "transfer-encoding"].iter().any(|h| k.eq_ignore_ascii_case(h)) {
+        if FORBIDDEN_HEADERS.iter().any(|h| k.eq_ignore_ascii_case(h)) {
             return Err(format!("the plugin may not set the {k} header"));
         }
     }
     Ok(())
 }
 
-/// A declared host must be a real domain, address or `localhost`: no scheme, path, wildcard or bare TLD
-/// (`"com"` would allow every .com site) and no empty or dotted-edge entries (`""` matches
-/// trailing-dot FQDNs). `$setting:` entries are resolved from user settings and not checked here.
+/// Headers that carry a secret: they are meant for the origin the plugin asked for, so they are
+/// not sent on after a redirect to another one. Matched by name because plugins pick their own
+/// (`X-Api-Key`, `X-Auth-Token`, ...).
+fn carries_credentials(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["auth", "cookie", "token", "key", "secret", "password"].iter().any(|w| name.contains(w))
+}
+
+/// A declared host must be a real domain, address or `localhost`: no scheme, port, path, wildcard or
+/// bare TLD (`"com"` would allow every .com site) and no empty labels (`""` matches trailing-dot
+/// FQDNs). Public suffixes such as `co.uk` are not recognised: that needs a suffix list.
+/// `$setting:` entries are resolved from user settings; see [`HostPolicy::new`].
 pub fn check_host_pattern(h: &str) -> Result<(), String> {
     if h.starts_with("$setting:") {
         return Ok(());
     }
-    let bad = h.is_empty()
-        || h != h.trim()
-        || h.contains("://")
-        || h.contains(['/', '*', ' '])
-        || !(h.contains('.') || h == "localhost")
-        || h.starts_with('.')
-        || h.ends_with('.');
-    if bad {
-        return Err(format!("invalid host {h:?}: use a domain such as \"example.org\""));
+    let label = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    let domain = (h.contains('.') || h == "localhost") && h.split('.').all(label);
+    let ipv6 = h
+        .strip_prefix('[')
+        .and_then(|r| r.strip_suffix(']'))
+        .is_some_and(|a| a.contains(':') && a.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.'));
+    if domain || ipv6 {
+        return Ok(());
     }
-    Ok(())
+    Err(format!("invalid host {h:?}: use a domain such as \"example.org\""))
 }
 
 #[derive(Deserialize, Default)]
@@ -182,26 +212,28 @@ impl PluginHttp {
         check_headers(&req.headers)?;
         let max_bytes = req.max_bytes.unwrap_or(DEFAULT_MAX_BYTES).min(64 << 20);
 
-        // Credentials set by the plugin are meant for the host it asked for, not for wherever a redirect leads.
-        let mut cross_host = false;
+        // Credentials set by the plugin are meant for the origin it asked for, not for wherever a
+        // redirect leads: another host, but also another scheme (https to http) or port.
+        let mut cross_origin = false;
         for _ in 0..=MAX_REDIRECTS {
             if cancel.load(Ordering::Relaxed) {
                 return Err("cancelled".into());
             }
-            // Every hop gets only what is left of the plugin's overall deadline.
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err("the plugin took too long".into());
-            }
+            // Checked before the deadline so that a blocked redirect is reported as such.
             if !policy.allows(&url) {
                 return Err(format!(
                     "the plugin is not allowed to connect to {}",
                     url.host_str().unwrap_or("this address")
                 ));
             }
+            // Every hop gets only what is left of the plugin's overall deadline.
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("the plugin took too long".into());
+            }
             let mut rb = client.request(method.clone(), url.clone()).timeout(timeout.min(remaining));
             for (k, v) in &req.headers {
-                if cross_host && (k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("cookie")) {
+                if cross_origin && carries_credentials(k) {
                     continue;
                 }
                 let name = HeaderName::from_bytes(k.as_bytes()).map_err(|_| format!("bad header name {k:?}"))?;
@@ -222,11 +254,14 @@ impl PluginHttp {
             if status.is_redirection() {
                 if let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) {
                     let next = url.join(loc).map_err(|e| format!("bad redirect: {e}"))?;
-                    cross_host |= next.host_str() != url.host_str();
+                    cross_origin |= next.origin() != url.origin();
                     url = next;
                     if matches!(status.as_u16(), 301 | 302 | 303) {
                         method = Method::GET;
                         body = None;
+                    } else if cross_origin && body.is_some() {
+                        // 307/308 would replay the body, which may hold a login, at another origin.
+                        return Err("the site redirected a request body to another address".into());
                     }
                     continue;
                 }
@@ -324,12 +359,23 @@ mod unit {
 
     #[test]
     fn declared_hosts_must_be_real_domains() {
-        for ok in ["example.org", "127.0.0.1", "$setting:baseUrl"] {
+        for ok in ["example.org", "Example.org", "localhost", "127.0.0.1", "[::1]", "$setting:baseUrl"] {
             assert!(check_host_pattern(ok).is_ok(), "{ok}");
         }
-        for bad in ["", "com", "https://example.org", "example.org/x", ".org", "example.org.", "*", "*.example.org"] {
+        for bad in [
+            "", "com", "https://example.org", "example.org/x", ".org", "example.org.", "*", "*.example.org",
+            "example.org:8080", "user@example.org", "a..b", "example.org?x", "-a.org", "[]", "[zz]",
+        ] {
             assert!(check_host_pattern(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn setting_host_cannot_be_a_bare_tld() {
+        let mut s = Values::new();
+        s.insert("baseUrl".into(), "http://com/".into());
+        let p = HostPolicy::new(&["$setting:baseUrl".to_string()], &s);
+        assert!(!p.allows(&Url::parse("https://example.com/").unwrap()));
     }
 
     #[test]
