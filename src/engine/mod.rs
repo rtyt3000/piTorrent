@@ -181,6 +181,9 @@ struct Queue {
     queued: HashSet<usize>,
     /// Started manually by the user: never paused by the queue.
     forced: HashSet<usize>,
+    /// Ids that were still downloading at the previous rebalance; tells a download that has just
+    /// finished from a finished torrent the user resumed by hand.
+    unfinished: HashSet<usize>,
     /// Torrent ids from the highest to the lowest priority.
     order: Vec<usize>,
 }
@@ -297,6 +300,7 @@ impl Engine {
                 max_seeds: s.max_seeds as usize,
                 queued,
                 forced: HashSet::new(),
+                unfinished: HashSet::new(),
                 order,
             }),
         }))
@@ -419,8 +423,11 @@ impl Engine {
             let find = |id: usize| snap.torrents.iter().find(|t| t.id == id);
             q.queued
                 .retain(|&id| find(id).is_some_and(|t| matches!(t.state, State::Paused | State::Completed)));
-            // A finished torrent leaves the manual override, or it would seed past max_seeds.
-            q.forced.retain(|&id| find(id).is_some_and(|t| !t.finished));
+            // A download forced past max_downloads leaves the override once it finishes, or it would
+            // seed past max_seeds. A finished torrent the user resumed by hand keeps it.
+            let Queue { forced, unfinished, .. } = &mut *q;
+            forced.retain(|id| find(*id).is_some_and(|t| !(t.finished && unfinished.contains(id))));
+            *unfinished = snap.torrents.iter().filter(|t| !t.finished).map(|t| t.id).collect();
 
             let (mut to_pause, mut to_resume) = (Vec::new(), Vec::new());
             for (finished, max) in [(false, q.max_downloads), (true, q.max_seeds)] {
@@ -788,6 +795,7 @@ mod tests {
                 max_seeds: seeds,
                 queued: HashSet::new(),
                 forced: HashSet::new(),
+                unfinished: HashSet::new(),
                 order: Vec::new(),
             }),
         })
@@ -847,6 +855,44 @@ mod tests {
         assert_eq!(s.torrents[2].state, State::Downloading);
         // A forced torrent counts as active, so another (newer-than-limit) one is queued instead.
         assert_eq!(states(&s).iter().filter(|&&x| x == State::Queued).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn manual_resume_of_a_finished_torrent_ignores_max_seeds() {
+        let fake = Arc::new(Fake::default());
+        *fake.torrents.lock().unwrap() = vec![torrent(1, State::Seeding, true), torrent(2, State::Completed, true)];
+        let e = engine(&fake, 3, 1);
+        e.snapshot(None, false).await;
+
+        e.resume(2).await.unwrap();
+        // A forced torrent takes the slot, so the other seed is queued instead. The override
+        // must survive the following ticks, not just the first one.
+        for _ in 0..3 {
+            let s = e.snapshot(None, false).await;
+            assert_eq!(states(&s), [State::Queued, State::Seeding]);
+        }
+    }
+
+    #[tokio::test]
+    async fn forced_download_falls_under_max_seeds_once_it_finishes() {
+        let fake = Arc::new(Fake::default());
+        *fake.torrents.lock().unwrap() = vec![
+            torrent(1, State::Seeding, true),
+            torrent(2, State::Downloading, false),
+            torrent(3, State::Downloading, false),
+        ];
+        let e = engine(&fake, 1, 1);
+        e.snapshot(None, false).await;
+        e.resume(3).await.unwrap();
+        assert_eq!(e.snapshot(None, false).await.torrents[2].state, State::Downloading);
+
+        {
+            let mut v = fake.torrents.lock().unwrap();
+            v[2].state = State::Seeding;
+            v[2].finished = true;
+        }
+        let s = e.snapshot(None, false).await;
+        assert_eq!((s.torrents[0].state, s.torrents[2].state), (State::Seeding, State::Queued));
     }
 
     #[tokio::test]
@@ -974,6 +1020,7 @@ mod tests {
             max_seeds: 0,
             queued: HashSet::new(),
             forced: HashSet::new(),
+            unfinished: HashSet::new(),
             order: vec![1, 2, 3, 4, 5],
         };
         q.apply_move(&[3, 5], PriorityMove::Top);
