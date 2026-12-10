@@ -122,11 +122,35 @@ impl Settings {
 }
 
 /// Writes next to the target and renames over it, so a crash mid-write cannot leave a truncated file.
+/// The temporary name is unique per call: two saves of the same file must not share one.
 pub fn write_atomic(path: &std::path::Path, data: &str) {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
     let tmp = std::path::PathBuf::from(tmp);
-    if std::fs::write(&tmp, data).is_ok() && std::fs::rename(&tmp, path).is_err() {
+    // `sync_all` first, or a power cut after the rename can leave an empty file behind.
+    let written = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(data.as_bytes()).and_then(|_| f.sync_all()));
+    if written.is_err() || std::fs::rename(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_atomic;
+
+    #[test]
+    fn write_atomic_replaces_the_file_and_leaves_no_temporary_one() {
+        let dir = std::env::temp_dir().join(format!("piTorrent-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("data.json");
+        write_atomic(&file, "one");
+        write_atomic(&file, "two");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
