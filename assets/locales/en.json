@@ -1,5 +1,6 @@
 {
   "state.checking": "Checking",
+  "state.fetching": "Fetching metadata",
   "state.downloading": "Downloading",
   "state.seeding": "Seeding",
   "state.completed": "Completed",
@@ -8,6 +9,7 @@
   "state.error_with": "Error · {}",
   "err.missing_files": "Missing files: {}",
   "err.unknown": "unknown error",
+  "err.magnet_timeout": "No metadata received after 5 minutes. The magnet link may be dead.",
   "filter.all": "All",
   "filter.downloading": "Downloading",
   "filter.seeding": "Seeding",

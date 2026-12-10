@@ -19,7 +19,7 @@ pub(crate) const GROW: Length = Length::Fill;
 
 fn state_color(p: Palette, s: State) -> Color {
     match s {
-        State::Downloading | State::Checking => p.dl,
+        State::Downloading | State::Checking | State::Fetching => p.dl,
         State::Seeding | State::Completed => p.seed,
         State::Paused | State::Queued => p.pause,
         State::Error => p.err,
@@ -29,6 +29,7 @@ fn state_color(p: Palette, s: State) -> Color {
 fn state_label(s: State) -> String {
     tr(match s {
         State::Checking => "state.checking",
+        State::Fetching => "state.fetching",
         State::Downloading => "state.downloading",
         State::Seeding => "state.seeding",
         State::Completed => "state.completed",

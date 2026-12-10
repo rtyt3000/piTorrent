@@ -146,7 +146,7 @@ impl Filter {
         match self {
             Filter::All => true,
             Filter::Downloading => {
-                matches!(t.state, State::Downloading | State::Checking)
+                matches!(t.state, State::Downloading | State::Checking | State::Fetching)
                     || (t.state == State::Queued && !t.finished)
             }
             Filter::Seeding => t.state == State::Seeding || (t.state == State::Queued && t.finished),
