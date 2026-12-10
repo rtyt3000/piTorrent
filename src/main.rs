@@ -358,9 +358,6 @@ pub struct App {
     pub tracker_query: String,
     pub plugin_dialog: Option<PluginDialog>,
     pub motion: motion::Motion,
-    /// The last click on a torrent row, to recognise a double click.
-    /// The search result whose .torrent is being fetched, so its button can show it.
-    pub adding: Option<usize>,
     /// When the memory was last trimmed while the window is in the tray.
     pub last_trim: Option<std::time::Instant>,
     /// Set when the window is minimized: the memory is trimmed once a moment later.
@@ -597,7 +594,6 @@ impl App {
             tracker_query: String::new(),
             plugin_dialog: None,
             motion: motion::Motion::new(),
-            adding: None,
             last_trim: None,
             trim_after: None,
             last_click: None,
@@ -1404,7 +1400,7 @@ impl App {
                     // Without a magnet link the file has to be fetched first, which takes a moment.
                     let slow = r.magnet.is_none()
                         && (r.torrent_url.is_some() || self.plugins.get(&r.plugin_id).is_some_and(|p| p.meta.has_resolve));
-                    self.adding = slow.then_some(i);
+                    self.sr.adding = slow.then_some(i);
                     return self.add_result(r);
                 }
             }
@@ -1414,7 +1410,7 @@ impl App {
                 }
             }
             Msg::ResultResolved(plugin_id, Ok(res)) => {
-                self.adding = None;
+                self.sr.adding = None;
                 if let Some(m) = res.magnet {
                     return self.update(Msg::OpenArg(m));
                 }
@@ -1431,11 +1427,11 @@ impl App {
                 self.notice = Some(tr("search.no_link"));
             }
             Msg::ResultResolved(_, Err(e)) => {
-                self.adding = None;
+                self.sr.adding = None;
                 self.notice = Some(e);
             }
             Msg::TorrentFetched(Ok(bytes)) => {
-                self.adding = None;
+                self.sr.adding = None;
                 self.dialog = Some(Dialog::Add);
                 self.add.mode = AddMode::File;
                 self.add.folder = self.settings.download_dir.clone();
@@ -1444,7 +1440,7 @@ impl App {
                 return self.open_torrent_file(bytes);
             }
             Msg::TorrentFetched(Err(e)) => {
-                self.adding = None;
+                self.sr.adding = None;
                 self.notice = Some(trf("search.fetch_failed", &[e]));
             }
             Msg::PluginEnable(id) => {
@@ -1704,7 +1700,7 @@ impl App {
             return self.update(Msg::OpenArg(m.clone()));
         }
         let Some(plugin) = self.plugins.get(&r.plugin_id) else {
-            self.adding = None;
+            self.sr.adding = None;
             self.notice = Some(tr("search.plugin_missing"));
             return Task::none();
         };
@@ -1733,7 +1729,7 @@ impl App {
 
     fn fetch_torrent_url(&mut self, url: String, plugin_id: String) -> Task<Msg> {
         let Some(plugin) = self.plugins.get(&plugin_id) else {
-            self.adding = None;
+            self.sr.adding = None;
             self.notice = Some(tr("search.plugin_missing"));
             return Task::none();
         };

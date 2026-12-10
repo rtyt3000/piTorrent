@@ -31,6 +31,13 @@ pub enum SearchSort {
 
 pub type CacheKey = (String, String, Option<String>);
 
+/// What identifies a result across re-sorting: its position changes, its links do not.
+type RowKey = (String, String, Option<String>, Option<String>, Option<String>);
+
+fn row_key(r: &SearchResult) -> RowKey {
+    (r.plugin_id.clone(), r.title.clone(), r.magnet.clone(), r.torrent_url.clone(), r.page_url.clone())
+}
+
 pub struct SearchState {
     pub category: Option<String>,
     pub token: u64,
@@ -39,6 +46,8 @@ pub struct SearchState {
     pub results: Vec<SearchResult>,
     pub sort: (SearchSort, bool),
     pub selected: Option<usize>,
+    /// The result whose .torrent is being fetched, so its button can show it.
+    pub adding: Option<usize>,
     pub searched: bool,
     last_started: Option<Instant>,
     cache: HashMap<CacheKey, (Instant, Vec<SearchResult>)>,
@@ -54,6 +63,7 @@ impl Default for SearchState {
             results: Vec::new(),
             sort: (SearchSort::Seeders, false),
             selected: None,
+            adding: None,
             searched: false,
             last_started: None,
             cache: HashMap::new(),
@@ -68,8 +78,9 @@ impl SearchState {
 
     pub fn sort_results(&mut self) {
         let (key, asc) = self.sort;
-        // Results arrive source by source; the row the user clicked must stay selected as they shuffle.
-        let selected = self.selected.and_then(|i| self.results.get(i)).map(|r| (r.plugin_id.clone(), r.title.clone(), r.magnet.clone(), r.torrent_url.clone(), r.page_url.clone()));
+        // Results arrive source by source; the rows the user clicked must stay put as they shuffle.
+        let key_at = |i: Option<usize>| i.and_then(|i| self.results.get(i)).map(row_key);
+        let (selected, adding) = (key_at(self.selected), key_at(self.adding));
         self.results.sort_by(|a, b| {
             let ord = match key {
                 SearchSort::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
@@ -81,11 +92,9 @@ impl SearchState {
             };
             if asc { ord } else { ord.reverse() }
         });
-        self.selected = selected.and_then(|sel| {
-            self.results
-                .iter()
-                .position(|r| (&r.plugin_id, &r.title, &r.magnet, &r.torrent_url, &r.page_url) == (&sel.0, &sel.1, &sel.2, &sel.3, &sel.4))
-        });
+        let find = |key: Option<RowKey>| key.and_then(|k| self.results.iter().position(|r| row_key(r) == k));
+        let (selected, adding) = (find(selected), find(adding));
+        (self.selected, self.adding) = (selected, adding);
     }
 
     pub fn set_sort(&mut self, key: SearchSort) {
@@ -134,6 +143,7 @@ impl App {
         self.sr.token += 1;
         self.sr.results.clear();
         self.sr.selected = None;
+        self.sr.adding = None;
         self.sr.searched = true;
         self.sr.sources.clear();
         self.notice = None;
@@ -239,6 +249,17 @@ mod tests {
         let titles: Vec<_> = s.results.iter().map(|r| r.title.as_str()).collect();
         assert_eq!(titles, ["high", "mid", "low"]);
         assert_eq!(s.sources[0].2, SourceStatus::Done(2));
+    }
+
+    #[test]
+    fn selected_and_adding_rows_follow_their_result_when_more_arrive() {
+        let mut s = state();
+        s.finish("a", Ok(vec![result("low", 1, "Alpha"), result("mid", 10, "Alpha")]));
+        // Sorted by seeders: ["mid", "low"].
+        (s.selected, s.adding) = (Some(1), Some(0));
+        s.finish("b", Ok(vec![result("high", 50, "Beta")]));
+        assert_eq!(s.results[s.selected.unwrap()].title, "low");
+        assert_eq!(s.results[s.adding.unwrap()].title, "mid");
     }
 
     #[test]
