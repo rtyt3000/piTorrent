@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_TIMEOUT: Duration = Duration::from_secs(30);
@@ -56,6 +56,37 @@ impl HostPolicy {
             .iter()
             .any(|p| host == *p || host.strip_suffix(p.as_str()).is_some_and(|rest| rest.ends_with('.')))
     }
+}
+
+/// These describe the connection itself; letting a plugin set them would allow request smuggling
+/// or spoofing the target of a host it is allowed to reach.
+fn check_headers(headers: &BTreeMap<String, String>) -> Result<(), String> {
+    for k in headers.keys() {
+        if ["host", "content-length", "transfer-encoding"].iter().any(|h| k.eq_ignore_ascii_case(h)) {
+            return Err(format!("the plugin may not set the {k} header"));
+        }
+    }
+    Ok(())
+}
+
+/// A declared host must be a real domain, address or `localhost`: no scheme, path, wildcard or bare TLD
+/// (`"com"` would allow every .com site) and no empty or dotted-edge entries (`""` matches
+/// trailing-dot FQDNs). `$setting:` entries are resolved from user settings and not checked here.
+pub fn check_host_pattern(h: &str) -> Result<(), String> {
+    if h.starts_with("$setting:") {
+        return Ok(());
+    }
+    let bad = h.is_empty()
+        || h != h.trim()
+        || h.contains("://")
+        || h.contains(['/', '*', ' '])
+        || !(h.contains('.') || h == "localhost")
+        || h.starts_with('.')
+        || h.ends_with('.');
+    if bad {
+        return Err(format!("invalid host {h:?}: use a domain such as \"example.org\""));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Default)]
@@ -117,7 +148,7 @@ impl PluginHttp {
         Ok(slot.clone().unwrap())
     }
 
-    pub fn request(&self, policy: &HostPolicy, cancel: &AtomicBool, req: Request) -> Result<Response, String> {
+    pub fn request(&self, policy: &HostPolicy, cancel: &AtomicBool, deadline: Instant, req: Request) -> Result<Response, String> {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
@@ -148,17 +179,31 @@ impl PluginHttp {
             .map(Duration::from_millis)
             .unwrap_or(DEFAULT_TIMEOUT)
             .min(MAX_TIMEOUT);
+        check_headers(&req.headers)?;
         let max_bytes = req.max_bytes.unwrap_or(DEFAULT_MAX_BYTES).min(64 << 20);
 
+        // Credentials set by the plugin are meant for the host it asked for, not for wherever a redirect leads.
+        let mut cross_host = false;
         for _ in 0..=MAX_REDIRECTS {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            // Every hop gets only what is left of the plugin's overall deadline.
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("the plugin took too long".into());
+            }
             if !policy.allows(&url) {
                 return Err(format!(
                     "the plugin is not allowed to connect to {}",
                     url.host_str().unwrap_or("this address")
                 ));
             }
-            let mut rb = client.request(method.clone(), url.clone()).timeout(timeout);
+            let mut rb = client.request(method.clone(), url.clone()).timeout(timeout.min(remaining));
             for (k, v) in &req.headers {
+                if cross_host && (k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("cookie")) {
+                    continue;
+                }
                 let name = HeaderName::from_bytes(k.as_bytes()).map_err(|_| format!("bad header name {k:?}"))?;
                 let value = HeaderValue::from_str(v).map_err(|_| format!("bad value for header {k}"))?;
                 rb = rb.header(name, value);
@@ -176,7 +221,9 @@ impl PluginHttp {
 
             if status.is_redirection() {
                 if let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) {
-                    url = url.join(loc).map_err(|e| format!("bad redirect: {e}"))?;
+                    let next = url.join(loc).map_err(|e| format!("bad redirect: {e}"))?;
+                    cross_host |= next.host_str() != url.host_str();
+                    url = next;
                     if matches!(status.as_u16(), 301 | 302 | 303) {
                         method = Method::GET;
                         body = None;
@@ -273,6 +320,16 @@ mod unit {
         assert!(!p.allows(&Url::parse("https://badexample.org/").unwrap()));
         assert!(!p.allows(&Url::parse("https://example.org.evil.com/").unwrap()));
         assert!(!p.allows(&Url::parse("file:///etc/passwd").unwrap()));
+    }
+
+    #[test]
+    fn declared_hosts_must_be_real_domains() {
+        for ok in ["example.org", "127.0.0.1", "$setting:baseUrl"] {
+            assert!(check_host_pattern(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "com", "https://example.org", "example.org/x", ".org", "example.org.", "*", "*.example.org"] {
+            assert!(check_host_pattern(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -90,12 +90,13 @@ fn install_natives(ctx: &Ctx<'_>, env: &Env) -> rquickjs::Result<()> {
     let n = Object::new(ctx.clone())?;
 
     let (http, policy, cancel) = (env.http.clone(), env.policy.clone(), env.cancel.clone());
+    let deadline = Instant::now() + env.timeout;
     n.set(
         "http",
         Function::new(ctx.clone(), move |req: String| -> String {
             let result = serde_json::from_str::<Request>(&req)
                 .map_err(|e| format!("bad request: {e}"))
-                .and_then(|r| http.request(&policy, &cancel, r));
+                .and_then(|r| http.request(&policy, &cancel, deadline, r));
             match result {
                 Ok(resp) => serde_json::to_string(&resp).unwrap_or_else(|e| json!({ "error": e.to_string() }).to_string()),
                 Err(e) => json!({ "error": e }).to_string(),
@@ -208,6 +209,9 @@ fn validate(meta: &PluginMeta) -> Result<(), PluginError> {
     }
     if meta.name.trim().is_empty() {
         return Err("the plugin has no name".into());
+    }
+    for h in &meta.hosts {
+        super::http::check_host_pattern(h)?;
     }
     let mut keys = std::collections::HashSet::new();
     for f in &meta.settings {

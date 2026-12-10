@@ -32,7 +32,7 @@ impl Categories {
     pub fn save(&self) {
         let _ = std::fs::create_dir_all(app_dir());
         if let Ok(s) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(file(), s);
+            crate::settings::write_atomic(&file(), &s);
         }
     }
 

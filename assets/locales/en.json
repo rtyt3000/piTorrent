@@ -246,6 +246,7 @@
   "search.fetch_failed": "Could not get the torrent: {}",
   "search.adding": "Adding…",
   "search.no_link": "This result has no link to add it by",
+  "search.plugin_missing": "The plugin for this result is no longer available",
   "cat.movies": "Movies",
   "cat.tv": "TV",
   "cat.music": "Music",
