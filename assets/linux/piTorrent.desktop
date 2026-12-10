@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=piTorrent
+GenericName=BitTorrent Client
+GenericName[it]=Client BitTorrent
+GenericName[ru]=BitTorrent-клиент
+Comment=Download and share files over BitTorrent
+Comment[it]=Scarica e condividi file tramite BitTorrent
+Comment[ru]=Загрузка и раздача файлов через BitTorrent
+Exec=piTorrent %U
+Icon=piTorrent
+StartupWMClass=piTorrent
+Terminal=false
+Categories=Network;FileTransfer;P2P;
+MimeType=application/x-bittorrent;x-scheme-handler/magnet;
+Keywords=torrent;bittorrent;magnet;p2p;download;

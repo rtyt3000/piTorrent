@@ -59,6 +59,17 @@ sudo dnf install gcc pkgconf-pkg-config gtk3-devel libayatana-appindicator-gtk3-
 - Кнопка ассоциаций создаёт `~/.local/share/applications/piTorrent.desktop` с иконкой и вызывает `xdg-mime` (нужен пакет `xdg-utils`).
 - Окно без рамки, скруглённых углов и тени нет.
 
+Для пакетов дистрибутивов в `assets/linux/` лежат desktop-файл и метаданные AppStream. Их нужно установить вместе с бинарником и значком:
+
+```sh
+install -Dm755 target/release/piTorrent "$pkgdir/usr/bin/piTorrent"
+install -Dm644 assets/linux/piTorrent.desktop "$pkgdir/usr/share/applications/piTorrent.desktop"
+install -Dm644 assets/linux/io.github.rtyt3000.piTorrent.metainfo.xml "$pkgdir/usr/share/metainfo/io.github.rtyt3000.piTorrent.metainfo.xml"
+install -Dm644 assets/app_icon_256.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/piTorrent.png"
+```
+
+Имя `piTorrent.desktop` менять нельзя: оно совпадает с application id окна, по нему оболочка связывает окно со значком.
+
 ```sh
 cargo run --release
 cargo test
